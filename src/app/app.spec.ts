@@ -24,6 +24,18 @@ describe('App', () => {
   it('should parse only one name per line', () => {
     const fixture = TestBed.createComponent(App);
     const app = fixture.componentInstance;
-    expect(app.parseBulkNames(' Karim \r\nNadia\nYassin\n')).toEqual(['Karim', 'Nadia', 'Yassin']);
+    expect(app.parseBulkNames(' Jean \r\nMath\nKarim\n')).toEqual(['Jean', 'Math', 'Karim']);
+  });
+
+  it('should start and navigate the onboarding guide', () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    app.startTour();
+    expect(app.tourOpen()).toBe(true);
+    expect(app.tourIndex()).toBe(0);
+    app.nextTourStep();
+    expect(app.tourIndex()).toBe(1);
+    app.previousTourStep();
+    expect(app.tourIndex()).toBe(0);
   });
 });

@@ -1,4 +1,4 @@
-<main class="app-shell" [class.dark]="darkMode()">
+<main class="app-shell" [class.dark]="darkMode()" (keydown)="handleTourKeydown($event)">
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark" aria-hidden="true"><span>TB</span></div>
@@ -11,23 +11,27 @@
       <button class="icon-button" type="button" (click)="toggleTheme()" [attr.aria-label]="darkMode() ? 'Activer le theme clair' : 'Activer le theme sombre'">
         {{ darkMode() ? '☀' : '☾' }}
       </button>
-      <button class="button ghost" type="button" (click)="openBulkModal()">Liste brute</button>
-      <button class="button ghost" type="button" (click)="exportData()">Exporter la photo</button>
+      <button class="mobile-menu-button" type="button" (click)="toggleMobileMenu()" [attr.aria-expanded]="mobileMenuOpen()" aria-label="Ouvrir le menu">☰</button>
+      <div class="header-menu" [class.open]="mobileMenuOpen()">
+      <button class="button ghost" type="button" (click)="openGuide()">Guide d'utilisation</button>
+      <button class="button ghost" id="tour-bulk" type="button" (click)="openBulkModal()">Liste brute</button>
+      <button class="button ghost" id="tour-export" type="button" (click)="exportData()">Exporter la photo</button>
       <label class="button ghost import-button">Importer
         <input type="file" accept=".txt,text/plain" (change)="importData($event)">
       </label>
       <button class="button danger-ghost" type="button" (click)="clearAll()">Tout effacer</button>
+      </div>
     </div>
   </header>
 
-  <section class="summary-bar">
+  <section class="summary-bar" id="tour-summary">
     <div class="balance-summary">
       <span class="summary-label">Difference</span>
       <strong>{{ difference() }}</strong>
       <span class="status-pill" [class]="'status-' + status().tone">{{ status().label }}</span>
     </div>
-    <div class="summary-actions">
-      <button class="button primary" type="button" (click)="generateTeams()" [disabled]="!canGenerate()" title="18 joueurs requis">
+    <div class="summary-actions" id="tour-validation">
+      <button class="button primary" id="tour-generate" type="button" (click)="generateTeams()" [disabled]="!canGenerate()" title="18 joueurs requis">
         {{ teamA().length ? 'Nouvelle repartition' : 'Generer les equipes' }}
       </button>
       <button class="icon-button" type="button" (click)="undo()" [disabled]="!undoStack().length" aria-label="Annuler">↶</button>
@@ -38,7 +42,7 @@
   </section>
 
   <div class="workspace">
-    <aside class="players-panel">
+    <aside class="players-panel" id="tour-players">
       <div class="panel-heading">
         <div>
           <span class="eyebrow">Effectif</span>
@@ -49,7 +53,7 @@
         <span [style.width.%]="players().length / 18 * 100"></span>
       </div>
 
-      <form class="player-form" (ngSubmit)="addPlayer()">
+      <form class="player-form" id="tour-player-form" (ngSubmit)="addPlayer()">
         <label>
           <span>Nom ou pseudonyme</span>
           <input type="text" [ngModel]="playerName()" (ngModelChange)="playerName.set($event)" name="playerName" maxlength="40" placeholder="Ex. Karim">
@@ -112,8 +116,8 @@
       </div>
     </aside>
 
-    <section class="teams-board pitch-board">
-      <div class="level-legend" aria-label="Explication des niveaux">
+    <section class="teams-board pitch-board" id="tour-pitch" [class.compact-field]="compactField()">
+      <div class="level-legend" id="tour-level-legend" aria-label="Explication des niveaux">
         <span class="legend-title">Niveaux</span>
         <span class="legend-item">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v10"/></svg>
@@ -216,7 +220,7 @@
               [ngModel]="bulkText()"
               (ngModelChange)="bulkText.set($event)"
               rows="12"
-              placeholder="Karim&#10;Nadia&#10;Yassin&#10;..."
+              placeholder="Jean&#10;Math&#10;karim&#10;..."
               aria-label="Liste brute des joueurs"></textarea>
             @if (bulkError()) { <p class="form-error">{{ bulkError() }}</p> }
             <div class="modal-actions">
@@ -249,6 +253,60 @@
             </div>
           </div>
         }
+      </section>
+    </div>
+  }
+
+  @if (welcomeOpen()) {
+    <div class="welcome-backdrop" role="presentation">
+      <section class="welcome-modal" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+        <div class="welcome-icon" aria-hidden="true">
+          <svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="21"/><path d="M24 11v26M13 24h22"/></svg>
+        </div>
+        <span class="eyebrow">Bienvenue</span>
+        <h2 id="welcome-title">Découvrez Team Balancer</h2>
+        <p>Créez deux équipes de football équilibrées, ajustez les joueurs sur le terrain et partagez une photo finale.</p>
+        <div class="welcome-actions">
+          <button type="button" class="button ghost" (click)="dismissWelcome()">Passer le tutoriel</button>
+          <button type="button" class="button primary" (click)="startTour()">Démarrer le guide</button>
+        </div>
+      </section>
+    </div>
+  }
+
+  @if (tourOpen()) {
+    <div class="tour-layer" aria-live="polite">
+      <div class="tour-highlight"
+           [style.top.px]="tourHighlight().top"
+           [style.left.px]="tourHighlight().left"
+           [style.width.px]="tourHighlight().width"
+           [style.height.px]="tourHighlight().height"></div>
+      <section class="tour-tooltip"
+               role="dialog"
+               aria-modal="true"
+               [style.top.px]="tourTooltip().top"
+               [style.left.px]="tourTooltip().left"
+               [style.width.px]="tourTooltip().width">
+        <div class="tour-progress-row">
+          <span>Étape {{ tourIndex() + 1 }} / {{ tourSteps.length }}</span>
+          <button type="button" class="tour-close" (click)="skipTour()" aria-label="Fermer le tutoriel">×</button>
+        </div>
+        <h2>{{ tourSteps[tourIndex()].title }}</h2>
+        <p>{{ tourSteps[tourIndex()].text }}</p>
+        <div class="tour-progress" aria-label="Progression du tutoriel">
+          @for (step of tourSteps; track $index) {
+            <span [class.active]="tourIndex() === $index" [class.done]="$index < tourIndex()"></span>
+          }
+        </div>
+        <div class="tour-actions">
+          <button type="button" class="button ghost" (click)="skipTour()">Passer</button>
+          <div>
+            <button type="button" class="button ghost" (click)="previousTourStep()" [disabled]="tourIndex() === 0">Précédent</button>
+            <button type="button" class="button primary" (click)="nextTourStep()">
+              {{ tourIndex() === tourSteps.length - 1 ? 'Terminer' : 'Suivant' }}
+            </button>
+          </div>
+        </div>
       </section>
     </div>
   }

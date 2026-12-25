@@ -26,6 +26,7 @@ export class App {
   readonly initialTeams = signal<TeamComposition | null>(null);
   readonly validatedMatch = signal<MatchComposition | null>(null);
   readonly darkMode = signal(false);
+  readonly mobileMenuOpen = signal(false);
   readonly search = signal('');
   readonly sortBy = signal<'name' | 'level'>('name');
   readonly sortDirection = signal<'asc' | 'desc'>('asc');
@@ -48,6 +49,26 @@ export class App {
     { label: 'Très bon', value: 10 },
   ] as const;
   readonly playerPositions = signal<Record<string, { x: number; y: number }>>({});
+  readonly compactField = signal(
+    typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(max-width: 760px)').matches,
+  );
+  readonly welcomeOpen = signal(false);
+  readonly tourOpen = signal(false);
+  readonly tourIndex = signal(0);
+  readonly tourHighlight = signal({ top: 0, left: 0, width: 0, height: 0 });
+  readonly tourTooltip = signal({ top: 0, left: 0, width: 340 });
+  readonly tourSteps: Array<{ selector: string; title: string; text: string }> = [
+    { selector: '#tour-players', title: 'Gestion des joueurs', text: 'Cette liste centralise les joueurs. Vous pouvez modifier, rechercher, supprimer ou consulter leur niveau.' },
+    { selector: '#tour-player-form', title: 'Ajouter un joueur', text: 'Saisissez un prénom et choisissez Moyen, Bon ou Très bon, puis cliquez sur Ajouter.' },
+    { selector: '#tour-bulk', title: 'Importer rapidement', text: 'Utilisez ce bouton pour ouvrir la liste brute ou importer un fichier texte contenant 18 prénoms.' },
+    { selector: '#tour-generate', title: 'Créer les équipes', text: 'Après 18 joueurs, ce bouton lance la recherche exhaustive pour obtenir la meilleure répartition.' },
+    { selector: '#tour-pitch', title: 'Terrain interactif', text: 'Les joueurs sont placés automatiquement. Faites-les glisser librement pour ajuster les positions.' },
+    { selector: '#tour-level-legend', title: 'Lire les niveaux', text: 'Les icônes expliquent les trois niveaux. Passez le curseur ou consultez cette légende pour les identifier.' },
+    { selector: '#tour-export', title: 'Partager les équipes', text: 'Exporter la photo télécharge une image PNG du terrain avec les positions actuelles.' },
+    { selector: '#tour-validation', title: 'Contrôles et validation', text: 'Annulez, restaurez la composition initiale ou validez les équipes une fois les effectifs terminés.' },
+  ];
 
   readonly undoStack = signal<TeamComposition[]>([]);
   readonly redoStack = signal<TeamComposition[]>([]);
@@ -80,6 +101,16 @@ export class App {
     && [...this.teamA(), ...this.teamB()].every((id) => this.players().some((player) => player.id === id)));
 
   constructor() {
+    window.setTimeout(() => {
+      let seen = false;
+      try { seen = localStorage.getItem('team-balancer-tour-v1') === 'done'; } catch {}
+      if (!seen) this.welcomeOpen.set(true);
+    }, 500);
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      window.matchMedia('(max-width: 760px)').addEventListener('change', (event) => {
+        this.compactField.set(event.matches);
+      });
+    }
     const saved = this.storage.load();
     if (saved) {
       this.playersService.setPlayers(saved.players);
@@ -122,6 +153,7 @@ export class App {
   }
 
   openBulkModal(): void {
+    this.mobileMenuOpen.set(false);
     this.bulkText.set('');
     this.bulkNames.set([]);
     this.bulkLevels.set([]);
@@ -292,7 +324,19 @@ export class App {
   }
 
   getFieldPosition(id: string): { x: number; y: number } {
-    return this.playerPositions()[id] ?? { x: 50, y: 50 };
+    const position = this.playerPositions()[id] ?? { x: 50, y: 50 };
+    if (!this.compactField()) return position;
+
+    if (this.teamA().includes(id)) {
+      return {
+        x: 12 + position.y * 0.76,
+        y: 12 + (50 - position.x) / 38 * 30,
+      };
+    }
+    return {
+      x: 12 + position.y * 0.76,
+      y: 58 + (position.x - 52) / 36 * 30,
+    };
   }
 
   onFieldDragEnded(event: CdkDragEnd, team: 'A' | 'B'): void {
@@ -305,8 +349,13 @@ export class App {
     const centerY = playerRect.top - fieldRect.top + playerRect.height / 2;
     let x = Math.max(2, Math.min(98, centerX / fieldRect.width * 100));
     let y = Math.max(5, Math.min(95, centerY / fieldRect.height * 100));
-    if (team === 'A') x = Math.min(48, x);
-    if (team === 'B') x = Math.max(52, x);
+    if (this.compactField()) {
+      if (team === 'A') y = Math.min(48, y);
+      if (team === 'B') y = Math.max(52, y);
+    } else {
+      if (team === 'A') x = Math.min(48, x);
+      if (team === 'B') x = Math.max(52, x);
+    }
     const id = String(event.source.data);
     event.source.reset();
     this.playerPositions.update((positions) => ({
@@ -420,6 +469,7 @@ export class App {
   }
 
   clearAll(): void {
+    this.mobileMenuOpen.set(false);
     if (!window.confirm('Effacer tous les joueurs et compositions ?')) return;
     this.storage.clear();
     this.playersService.setPlayers([]);
@@ -435,7 +485,103 @@ export class App {
     this.darkMode.update((value) => !value);
   }
 
+  openGuide(): void {
+    this.mobileMenuOpen.set(false);
+    this.welcomeOpen.set(true);
+  }
+
+  dismissWelcome(): void {
+    this.welcomeOpen.set(false);
+    this.rememberTourStatus();
+  }
+
+  startTour(): void {
+    this.welcomeOpen.set(false);
+    this.tourIndex.set(0);
+    this.tourOpen.set(true);
+    this.mobileMenuOpen.set(false);
+    window.setTimeout(() => this.updateTourPosition(), 80);
+  }
+
+  restartTour(): void {
+    this.startTour();
+  }
+
+  nextTourStep(): void {
+    if (this.tourIndex() >= this.tourSteps.length - 1) {
+      this.finishTour();
+      return;
+    }
+    this.tourIndex.update((index) => index + 1);
+    this.updateTourPosition();
+  }
+
+  previousTourStep(): void {
+    if (this.tourIndex() === 0) return;
+    this.tourIndex.update((index) => index - 1);
+    this.updateTourPosition();
+  }
+
+  skipTour(): void {
+    this.tourOpen.set(false);
+    this.rememberTourStatus();
+  }
+
+  finishTour(): void {
+    this.tourOpen.set(false);
+    this.rememberTourStatus();
+  }
+
+  handleTourKeydown(event: KeyboardEvent): void {
+    if (!this.tourOpen()) return;
+    if (event.key === 'Escape') this.skipTour();
+    if (event.key === 'ArrowRight') this.nextTourStep();
+    if (event.key === 'ArrowLeft') this.previousTourStep();
+  }
+
+  private rememberTourStatus(): void {
+    try { localStorage.setItem('team-balancer-tour-v1', 'done'); } catch {}
+  }
+
+  private updateTourPosition(): void {
+    const step = this.tourSteps[this.tourIndex()];
+    if (this.compactField() && (step.selector === '#tour-bulk' || step.selector === '#tour-export')) {
+      this.mobileMenuOpen.set(true);
+    }
+    const target = document.querySelector<HTMLElement>(step.selector);
+    if (!target) return;
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    }
+    window.setTimeout(() => {
+      const rect = target.getBoundingClientRect();
+      const padding = window.innerWidth <= 760 ? 6 : 8;
+      this.tourHighlight.set({
+        top: Math.max(8, rect.top - padding),
+        left: Math.max(8, rect.left - padding),
+        width: Math.min(window.innerWidth - 16, rect.width + padding * 2),
+        height: rect.height + padding * 2,
+      });
+
+      const tooltipWidth = Math.min(340, window.innerWidth - 24);
+      let left = rect.left + rect.width / 2 - tooltipWidth / 2;
+      left = Math.max(12, Math.min(window.innerWidth - tooltipWidth - 12, left));
+      const tooltipHeight = 210;
+      let top = rect.bottom + 14;
+      if (top + tooltipHeight > window.innerHeight - 12) {
+        top = rect.top - tooltipHeight - 14;
+      }
+      top = Math.max(12, Math.min(window.innerHeight - tooltipHeight - 12, top));
+      this.tourTooltip.set({ top, left, width: tooltipWidth });
+    }, 180);
+  }
+
+  toggleMobileMenu(): void {
+    this.mobileMenuOpen.update((value) => !value);
+  }
+
   exportData(): void {
+    this.mobileMenuOpen.set(false);
     const width = 1200;
     const height = 700;
     const canvas = document.createElement('canvas');
