@@ -1,0 +1,577 @@
+import { CommonModule } from '@angular/common';
+import { CdkDragDrop, CdkDragEnd, DragDropModule, moveItemInArray } from '@angular/cdk/drag-drop';
+import { Component, computed, effect, inject, signal, WritableSignal } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { MatchComposition } from './core/models/match.model';
+import { Player } from './core/models/player.model';
+import { TeamComposition } from './core/models/team.model';
+import { BalancingService } from './core/services/balancing.service';
+import { PlayersService } from './core/services/players.service';
+import { AppData, StorageService } from './core/services/storage.service';
+
+@Component({
+  selector: 'app-root',
+  imports: [CommonModule, FormsModule, DragDropModule],
+  templateUrl: './app.html',
+  styleUrl: './app.scss',
+})
+export class App {
+  readonly playersService = inject(PlayersService);
+  private readonly balancing = inject(BalancingService);
+  private readonly storage = inject(StorageService);
+
+  readonly players = this.playersService.players;
+  readonly teamA = signal<string[]>([]);
+  readonly teamB = signal<string[]>([]);
+  readonly initialTeams = signal<TeamComposition | null>(null);
+  readonly validatedMatch = signal<MatchComposition | null>(null);
+  readonly darkMode = signal(false);
+  readonly search = signal('');
+  readonly sortBy = signal<'name' | 'level'>('name');
+  readonly sortDirection = signal<'asc' | 'desc'>('asc');
+  readonly playerName = signal('');
+  readonly playerLevel = signal(5);
+  readonly formError = signal('');
+  readonly editingId = signal<string | null>(null);
+  readonly editName = signal('');
+  readonly editLevel = signal(5);
+  readonly editError = signal('');
+  readonly toast = signal('');
+  readonly bulkModalOpen = signal(false);
+  readonly bulkText = signal('');
+  readonly bulkNames = signal<string[]>([]);
+  readonly bulkLevels = signal<number[]>([]);
+  readonly bulkError = signal('');
+  readonly levelOptions = [
+    { label: 'Moyen', value: 5 },
+    { label: 'Bon', value: 7 },
+    { label: 'Très bon', value: 10 },
+  ] as const;
+  readonly playerPositions = signal<Record<string, { x: number; y: number }>>({});
+
+  readonly undoStack = signal<TeamComposition[]>([]);
+  readonly redoStack = signal<TeamComposition[]>([]);
+
+  readonly filteredPlayers = computed(() => {
+    const query = this.search().trim().toLocaleLowerCase();
+    const direction = this.sortDirection() === 'asc' ? 1 : -1;
+    return this.players()
+      .filter((player) => !query || player.name.toLocaleLowerCase().includes(query))
+      .sort((a, b) => {
+        if (this.sortBy() === 'level') return (a.level - b.level) * direction;
+        return a.name.localeCompare(b.name) * direction;
+      });
+  });
+
+  readonly teamAPlayers = computed(() =>
+    this.teamA().map((id) => this.playersService.getById(id)).filter((player): player is Player => !!player));
+  readonly teamBPlayers = computed(() =>
+    this.teamB().map((id) => this.playersService.getById(id)).filter((player): player is Player => !!player));
+  readonly teamATotal = computed(() => this.teamAPlayers().reduce((sum, player) => sum + player.level, 0));
+  readonly teamBTotal = computed(() => this.teamBPlayers().reduce((sum, player) => sum + player.level, 0));
+  readonly teamAAverage = computed(() => this.teamAPlayers().length ? this.teamATotal() / this.teamAPlayers().length : 0);
+  readonly teamBAverage = computed(() => this.teamBPlayers().length ? this.teamBTotal() / this.teamBPlayers().length : 0);
+  readonly difference = computed(() => Math.abs(this.teamATotal() - this.teamBTotal()));
+  readonly status = computed(() => this.balancing.getStatus(this.difference()));
+  readonly canGenerate = computed(() => this.players().length === 18);
+  readonly canValidate = computed(() =>
+    this.teamA().length === 9 && this.teamB().length === 9
+    && new Set([...this.teamA(), ...this.teamB()]).size === 18
+    && [...this.teamA(), ...this.teamB()].every((id) => this.players().some((player) => player.id === id)));
+
+  constructor() {
+    const saved = this.storage.load();
+    if (saved) {
+      this.playersService.setPlayers(saved.players);
+      this.teamA.set(saved.currentTeams?.teamA ?? []);
+      this.teamB.set(saved.currentTeams?.teamB ?? []);
+      this.initialTeams.set(saved.initialTeams);
+      this.validatedMatch.set(saved.validatedMatch);
+      this.darkMode.set(saved.darkMode);
+      if (saved.currentTeams?.teamA.length === 9 && saved.currentTeams.teamB.length === 9) {
+        this.assignRandomFieldPositions(saved.currentTeams);
+      }
+    }
+
+    effect(() => {
+      const data: AppData = {
+        version: 1,
+        players: this.players(),
+        currentTeams: { teamA: this.teamA(), teamB: this.teamB() },
+        initialTeams: this.initialTeams(),
+        validatedMatch: this.validatedMatch(),
+        darkMode: this.darkMode(),
+      };
+      this.storage.save(data);
+    });
+  }
+
+  addPlayer(): void {
+    this.formError.set('');
+    if (this.playersService.isDuplicate(this.playerName())) {
+      this.formError.set('Ce nom est deja utilise.');
+      return;
+    }
+    const player = this.playersService.add(this.playerName(), this.playerLevel());
+    if (!player) {
+      this.formError.set('Choisissez Moyen, Bon ou Très bon.');
+      return;
+    }
+    this.playerName.set('');
+    this.playerLevel.set(5);
+  }
+
+  openBulkModal(): void {
+    this.bulkText.set('');
+    this.bulkNames.set([]);
+    this.bulkLevels.set([]);
+    this.bulkError.set('');
+    this.bulkModalOpen.set(true);
+  }
+
+  closeBulkModal(): void {
+    this.bulkModalOpen.set(false);
+  }
+
+  prepareBulkPlayers(): void {
+    const rawNames = this.parseBulkNames(this.bulkText());
+    const uniqueNames = [...new Set(rawNames.map((name) => name.toLocaleLowerCase()))];
+
+    if (rawNames.length !== 18) {
+      this.bulkError.set(`La liste doit contenir exactement 18 joueurs (actuellement ${rawNames.length}).`);
+      return;
+    }
+    if (uniqueNames.length !== 18) {
+      this.bulkError.set('Chaque joueur doit avoir un nom unique.');
+      return;
+    }
+
+    this.bulkNames.set(rawNames);
+    this.bulkLevels.set(Array(18).fill(5));
+    this.bulkError.set('');
+  }
+
+  parseBulkNames(text: string): string[] {
+    return text
+      .split(/\r?\n/)
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0);
+  }
+
+  setBulkLevel(index: number, level: number): void {
+    if (![5, 7, 10].includes(level)) return;
+    this.bulkLevels.update((levels) => levels.map((value, position) => position === index ? level : value));
+  }
+
+  backToBulkText(): void {
+    this.bulkNames.set([]);
+  }
+
+  validateBulkPlayers(generateTeamsAfterAdd: boolean = true): void {
+    const names = this.bulkNames();
+    const levels = this.bulkLevels();
+    if (names.length !== 18 || levels.length !== 18
+      || levels.some((level) => ![5, 7, 10].includes(level))) {
+      this.bulkError.set('Attribuez Moyen, Bon ou Très bon à chaque joueur.');
+      return;
+    }
+    if (this.players().length && !window.confirm('Remplacer la liste actuelle de joueurs par cette nouvelle liste ?')) {
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const players: Player[] = names.map((name, index) => ({
+      id: typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `bulk-${Date.now()}-${index}`,
+      name,
+      level: levels[index],
+      createdAt: now,
+    }));
+    this.playersService.setPlayers(players);
+    this.teamA.set([]);
+    this.teamB.set([]);
+    this.initialTeams.set(null);
+    this.validatedMatch.set(null);
+    this.playerPositions.set({});
+    this.bulkModalOpen.set(false);
+    this.showToast('Liste de 18 joueurs importee');
+
+    if (generateTeamsAfterAdd) {
+      const result = this.balancing.generateBalancedTeams(players);
+      if (result) {
+        this.undoStack.set([]);
+        this.redoStack.set([]);
+        this.initialTeams.set({ teamA: [...result.teamA], teamB: [...result.teamB] });
+        this.teamA.set([...result.teamA]);
+        this.teamB.set([...result.teamB]);
+        this.assignRandomFieldPositions(result);
+        this.showToast('Equipes creees et equilibrées');
+      }
+    }
+  }
+
+  startEdit(player: Player): void {
+    this.editingId.set(player.id);
+    this.editName.set(player.name);
+    this.editLevel.set(player.level);
+    this.editError.set('');
+  }
+
+  cancelEdit(): void {
+    this.editingId.set(null);
+  }
+
+  saveEdit(): void {
+    const id = this.editingId();
+    if (!id) return;
+    if (this.playersService.isDuplicate(this.editName(), id)) {
+      this.editError.set('Ce nom est deja utilise.');
+      return;
+    }
+    if (!this.playersService.update(id, this.editName(), this.editLevel())) {
+      this.editError.set('Choisissez Moyen, Bon ou Très bon.');
+      return;
+    }
+    this.editingId.set(null);
+  }
+
+  removePlayer(player: Player): void {
+    if (!window.confirm(`Supprimer ${player.name} ?`)) return;
+    this.playersService.remove(player.id);
+    this.teamA.update((ids) => ids.filter((id) => id !== player.id));
+    this.teamB.update((ids) => ids.filter((id) => id !== player.id));
+    const initial = this.initialTeams();
+    if (initial) {
+      this.initialTeams.set({
+        teamA: initial.teamA.filter((id) => id !== player.id),
+        teamB: initial.teamB.filter((id) => id !== player.id),
+      });
+    }
+  }
+
+  toggleSort(field: 'name' | 'level'): void {
+    if (this.sortBy() === field) {
+      this.sortDirection.set(this.sortDirection() === 'asc' ? 'desc' : 'asc');
+    } else {
+      this.sortBy.set(field);
+      this.sortDirection.set('asc');
+    }
+  }
+
+  generateTeams(): void {
+    if (!this.canGenerate()) return;
+    const result = this.balancing.generateBalancedTeams(this.players());
+    if (!result) return;
+    this.undoStack.set([]);
+    this.redoStack.set([]);
+    this.initialTeams.set({ teamA: [...result.teamA], teamB: [...result.teamB] });
+    this.teamA.set([...result.teamA]);
+    this.teamB.set([...result.teamB]);
+    this.assignRandomFieldPositions(result);
+  }
+
+  assignRandomFieldPositions(composition: TeamComposition): void {
+    const positions: Record<string, { x: number; y: number }> = {};
+    const teamASlots = [
+      [12, 50], [24, 18], [24, 82], [34, 34], [34, 66],
+      [40, 12], [40, 50], [40, 88], [30, 50],
+    ];
+    const teamBSlots = [
+      [88, 50], [76, 18], [76, 82], [66, 34], [66, 66],
+      [60, 12], [60, 50], [60, 88], [70, 50],
+    ];
+    const shuffle = (slots: number[][]) => [...slots].sort(() => Math.random() - 0.5);
+    shuffle(teamASlots).forEach((slot, index) => {
+      positions[composition.teamA[index]] = { x: slot[0], y: slot[1] };
+    });
+    shuffle(teamBSlots).forEach((slot, index) => {
+      positions[composition.teamB[index]] = { x: slot[0], y: slot[1] };
+    });
+    this.playerPositions.set(positions);
+  }
+
+  getFieldPosition(id: string): { x: number; y: number } {
+    return this.playerPositions()[id] ?? { x: 50, y: 50 };
+  }
+
+  onFieldDragEnded(event: CdkDragEnd, team: 'A' | 'B'): void {
+    const element = event.source.element.nativeElement as HTMLElement;
+    const field = element.closest('.football-field') as HTMLElement | null;
+    if (!field) return;
+    const fieldRect = field.getBoundingClientRect();
+    const playerRect = element.getBoundingClientRect();
+    const centerX = playerRect.left - fieldRect.left + playerRect.width / 2;
+    const centerY = playerRect.top - fieldRect.top + playerRect.height / 2;
+    let x = Math.max(2, Math.min(98, centerX / fieldRect.width * 100));
+    let y = Math.max(5, Math.min(95, centerY / fieldRect.height * 100));
+    if (team === 'A') x = Math.min(48, x);
+    if (team === 'B') x = Math.max(52, x);
+    const id = String(event.source.data);
+    event.source.reset();
+    this.playerPositions.update((positions) => ({
+      ...positions,
+      [id]: { x, y },
+    }));
+  }
+
+  drop(event: CdkDragDrop<string[]>): void {
+    if (event.previousContainer === event.container) {
+      const teamId = event.container.id;
+      if (teamId === 'team-a') {
+        this.pushHistory();
+        this.teamA.update((ids) => {
+          const copy = [...ids];
+          moveItemInArray(copy, event.previousIndex, event.currentIndex);
+          return copy;
+        });
+      } else {
+        this.pushHistory();
+        this.teamB.update((ids) => {
+          const copy = [...ids];
+          moveItemInArray(copy, event.previousIndex, event.currentIndex);
+          return copy;
+        });
+      }
+      return;
+    }
+
+    this.pushHistory();
+    const sourceId = event.previousContainer.id;
+    const targetId = event.container.id;
+    if (sourceId === 'team-a' && targetId === 'team-b') {
+      this.exchangePlayers(this.teamA, this.teamB, event.previousIndex, event.currentIndex);
+    } else if (sourceId === 'team-b' && targetId === 'team-a') {
+      this.exchangePlayers(this.teamB, this.teamA, event.previousIndex, event.currentIndex);
+    }
+  }
+
+  private exchangePlayers(
+    source: WritableSignal<string[]>,
+    target: WritableSignal<string[]>,
+    sourceIndex: number,
+    targetIndex: number,
+  ): void {
+    const sourceCopy = [...source()];
+    const targetCopy = [...target()];
+    const moved = sourceCopy[sourceIndex];
+    const replaced = targetCopy[targetIndex];
+    if (!moved || !replaced) return;
+    sourceCopy[sourceIndex] = replaced;
+    targetCopy[targetIndex] = moved;
+    source.set(sourceCopy);
+    target.set(targetCopy);
+  }
+
+  private snapshot(): TeamComposition {
+    return { teamA: [...this.teamA()], teamB: [...this.teamB()] };
+  }
+
+  private pushHistory(): void {
+    this.undoStack.update((stack) => [...stack.slice(-49), this.snapshot()]);
+    this.redoStack.set([]);
+  }
+
+  undo(): void {
+    const stack = this.undoStack();
+    if (!stack.length) return;
+    const previous = stack[stack.length - 1];
+    this.redoStack.update((redo) => [...redo, this.snapshot()]);
+    this.undoStack.set(stack.slice(0, -1));
+    this.teamA.set([...previous.teamA]);
+    this.teamB.set([...previous.teamB]);
+  }
+
+  redo(): void {
+    const stack = this.redoStack();
+    if (!stack.length) return;
+    const next = stack[stack.length - 1];
+    this.undoStack.update((undo) => [...undo, this.snapshot()]);
+    this.redoStack.set(stack.slice(0, -1));
+    this.teamA.set([...next.teamA]);
+    this.teamB.set([...next.teamB]);
+  }
+
+  restoreInitial(): void {
+    const initial = this.initialTeams();
+    if (!initial) return;
+    this.pushHistory();
+    this.teamA.set([...initial.teamA]);
+    this.teamB.set([...initial.teamB]);
+    this.assignRandomFieldPositions(initial);
+  }
+
+  resetTeams(): void {
+    if (!window.confirm('Reinitialiser les deux compositions ?')) return;
+    this.pushHistory();
+    this.teamA.set([]);
+    this.teamB.set([]);
+  }
+
+  validateTeams(): void {
+    if (!this.canValidate()) return;
+    this.validatedMatch.set({
+      teamA: [...this.teamA()],
+      teamB: [...this.teamB()],
+      validatedAt: new Date().toISOString(),
+      name: `Composition du ${new Date().toLocaleDateString('fr-FR')}`,
+    });
+    this.showToast('Composition validee');
+  }
+
+  clearAll(): void {
+    if (!window.confirm('Effacer tous les joueurs et compositions ?')) return;
+    this.storage.clear();
+    this.playersService.setPlayers([]);
+    this.teamA.set([]);
+    this.teamB.set([]);
+    this.initialTeams.set(null);
+    this.validatedMatch.set(null);
+    this.undoStack.set([]);
+    this.redoStack.set([]);
+  }
+
+  toggleTheme(): void {
+    this.darkMode.update((value) => !value);
+  }
+
+  exportData(): void {
+    const width = 1200;
+    const height = 700;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (!context) {
+      this.showToast('Export photo impossible');
+      return;
+    }
+
+    context.fillStyle = '#edf5ef';
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = '#3f9b63';
+    context.fillRect(40, 40, 1120, 620);
+    context.strokeStyle = '#ffffff';
+    context.lineWidth = 7;
+    context.strokeRect(44, 44, 1112, 612);
+    context.beginPath();
+    context.moveTo(600, 44);
+    context.lineTo(600, 656);
+    context.stroke();
+    context.beginPath();
+    context.arc(600, 350, 75, 0, Math.PI * 2);
+    context.stroke();
+    context.strokeRect(44, 220, 150, 260);
+    context.strokeRect(1006, 220, 150, 260);
+    context.strokeRect(44, 275, 55, 150);
+    context.strokeRect(1101, 275, 55, 150);
+
+    context.fillStyle = '#17352a';
+    context.font = '700 24px Arial';
+    context.textAlign = 'center';
+    context.fillText('TEAM BALANCER', 600, 29);
+
+    const drawPlayer = (player: Player, team: 'A' | 'B') => {
+      const position = this.getFieldPosition(player.id);
+      const x = position.x / 100 * width;
+      const y = position.y / 100 * height;
+      const fill = team === 'A' ? '#3d73b9' : '#17785a';
+      context.beginPath();
+      context.arc(x, y, 31, 0, Math.PI * 2);
+      context.fillStyle = fill;
+      context.fill();
+      context.strokeStyle = '#ffffff';
+      context.lineWidth = 5;
+      context.stroke();
+      context.fillStyle = '#ffffff';
+      context.font = '700 17px Arial';
+      context.textAlign = 'center';
+      context.fillText(player.name.slice(0, 12), x, y - 3);
+      context.fillStyle = '#ffffff';
+      context.beginPath();
+      context.roundRect(x - 31, y + 36, 62, 23, 11);
+      context.fill();
+      context.fillStyle = fill;
+      context.font = '700 12px Arial';
+      context.fillText(this.levelLabel(player.level), x, y + 52);
+    };
+
+    this.teamAPlayers().forEach((player) => drawPlayer(player, 'A'));
+    this.teamBPlayers().forEach((player) => drawPlayer(player, 'B'));
+
+    canvas.toBlob((png) => {
+      if (!png) {
+        this.showToast('Export photo impossible');
+        return;
+      }
+      const pngUrl = URL.createObjectURL(png);
+      const anchor = document.createElement('a');
+      anchor.href = pngUrl;
+      anchor.download = `terrain-team-balancer-${new Date().toISOString().slice(0, 10)}.png`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+      this.showToast('Photo du terrain exportee');
+    }, 'image/png');
+  }
+
+  async importData(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      if (!file.name.toLocaleLowerCase().endsWith('.txt')) {
+        throw new Error('Veuillez sélectionner uniquement un fichier .txt.');
+      }
+
+      const text = await file.text();
+      const names = this.parseBulkNames(text);
+      this.bulkModalOpen.set(true);
+      this.bulkText.set(text);
+      this.bulkError.set('');
+
+      if (names.length !== 18) {
+        this.bulkNames.set([]);
+        this.bulkLevels.set([]);
+        this.bulkError.set(`La liste doit contenir exactement 18 prénoms (actuellement ${names.length}).`);
+        return;
+      }
+
+      const duplicate = names.find((name, index) =>
+        names.findIndex((other) => other.toLocaleLowerCase() === name.toLocaleLowerCase()) !== index);
+      if (duplicate) {
+        this.bulkNames.set([]);
+        this.bulkLevels.set([]);
+        this.bulkError.set(`Le prénom "${duplicate}" est présent plusieurs fois.`);
+        return;
+      }
+
+      this.bulkNames.set(names);
+      this.bulkLevels.set(Array(18).fill(5));
+      this.bulkError.set('');
+    } catch (error) {
+      this.showToast(error instanceof Error ? error.message : 'Import impossible');
+    } finally {
+      input.value = '';
+    }
+  }
+
+  levelClass(level: number): string {
+    if (level === 5) return 'level-medium';
+    if (level === 7) return 'level-good';
+    return 'level-high';
+  }
+
+  levelLabel(level: number): string {
+    if (level === 5) return 'Moyen';
+    if (level === 7) return 'Bon';
+    if (level === 10) return 'Très bon';
+    return 'Moyen';
+  }
+
+  private showToast(message: string): void {
+    this.toast.set(message);
+    window.setTimeout(() => this.toast.set(''), 2800);
+  }
+}

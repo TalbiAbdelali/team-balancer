@@ -1,0 +1,257 @@
+<main class="app-shell" [class.dark]="darkMode()">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"><span>TB</span></div>
+      <div>
+        <h1>Team Balancer</h1>
+        <p>Gestion sportive</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button class="icon-button" type="button" (click)="toggleTheme()" [attr.aria-label]="darkMode() ? 'Activer le theme clair' : 'Activer le theme sombre'">
+        {{ darkMode() ? '☀' : '☾' }}
+      </button>
+      <button class="button ghost" type="button" (click)="openBulkModal()">Liste brute</button>
+      <button class="button ghost" type="button" (click)="exportData()">Exporter la photo</button>
+      <label class="button ghost import-button">Importer
+        <input type="file" accept=".txt,text/plain" (change)="importData($event)">
+      </label>
+      <button class="button danger-ghost" type="button" (click)="clearAll()">Tout effacer</button>
+    </div>
+  </header>
+
+  <section class="summary-bar">
+    <div class="balance-summary">
+      <span class="summary-label">Difference</span>
+      <strong>{{ difference() }}</strong>
+      <span class="status-pill" [class]="'status-' + status().tone">{{ status().label }}</span>
+    </div>
+    <div class="summary-actions">
+      <button class="button primary" type="button" (click)="generateTeams()" [disabled]="!canGenerate()" title="18 joueurs requis">
+        {{ teamA().length ? 'Nouvelle repartition' : 'Generer les equipes' }}
+      </button>
+      <button class="icon-button" type="button" (click)="undo()" [disabled]="!undoStack().length" aria-label="Annuler">↶</button>
+      <button class="icon-button" type="button" (click)="redo()" [disabled]="!redoStack().length" aria-label="Retablir">↷</button>
+      <button class="button secondary" type="button" (click)="restoreInitial()" [disabled]="!initialTeams()">Repartition initiale</button>
+      <button class="button validate" type="button" (click)="validateTeams()" [disabled]="!canValidate()">Valider</button>
+    </div>
+  </section>
+
+  <div class="workspace">
+    <aside class="players-panel">
+      <div class="panel-heading">
+        <div>
+          <span class="eyebrow">Effectif</span>
+          <h2>Joueurs <b>{{ players().length }}/18</b></h2>
+        </div>
+      </div>
+      <div class="progress-track" aria-label="Progression des joueurs">
+        <span [style.width.%]="players().length / 18 * 100"></span>
+      </div>
+
+      <form class="player-form" (ngSubmit)="addPlayer()">
+        <label>
+          <span>Nom ou pseudonyme</span>
+          <input type="text" [ngModel]="playerName()" (ngModelChange)="playerName.set($event)" name="playerName" maxlength="40" placeholder="Ex. Karim">
+        </label>
+        <label class="level-field">
+          <span>Niveau</span>
+          <select [ngModel]="playerLevel()" (ngModelChange)="playerLevel.set($event)" name="playerLevel">
+            @for (level of levelOptions; track level.value) {
+              <option [ngValue]="level.value">{{ level.label }}</option>
+            }
+          </select>
+        </label>
+        <button class="button add" type="submit">Ajouter</button>
+      </form>
+      @if (formError()) { <p class="form-error">{{ formError() }}</p> }
+
+      <div class="list-tools">
+        <input class="search" type="search" [ngModel]="search()" (ngModelChange)="search.set($event)" placeholder="Rechercher un joueur" aria-label="Rechercher">
+        <button type="button" [class.active]="sortBy() === 'name'" (click)="toggleSort('name')">Nom {{ sortBy() === 'name' ? (sortDirection() === 'asc' ? '↑' : '↓') : '' }}</button>
+        <button type="button" [class.active]="sortBy() === 'level'" (click)="toggleSort('level')">Niveau {{ sortBy() === 'level' ? (sortDirection() === 'asc' ? '↑' : '↓') : '' }}</button>
+      </div>
+
+      <div class="player-list">
+        @for (player of filteredPlayers(); track player.id) {
+          <div class="player-row">
+            @if (editingId() === player.id) {
+              <div class="edit-row">
+                <input type="text" [ngModel]="editName()" (ngModelChange)="editName.set($event)" aria-label="Nom du joueur">
+                <select [ngModel]="editLevel()" (ngModelChange)="editLevel.set($event)" aria-label="Niveau du joueur">
+                  @for (level of levelOptions; track level.value) {
+                    <option [ngValue]="level.value">{{ level.label }}</option>
+                  }
+                </select>
+                <button type="button" class="row-action save" (click)="saveEdit()" aria-label="Enregistrer">✓</button>
+                <button type="button" class="row-action" (click)="cancelEdit()" aria-label="Annuler">×</button>
+              </div>
+              @if (editError()) { <small class="form-error">{{ editError() }}</small> }
+            } @else {
+              <div class="player-avatar" [class]="levelClass(player.level)">{{ player.name.charAt(0).toUpperCase() }}</div>
+              <div class="player-copy">
+                <strong>{{ player.name }}</strong>
+                <span>Niveau {{ levelLabel(player.level) }}</span>
+              </div>
+              <span class="level-badge level-icon" [class]="'level-icon-' + player.level" [title]="levelLabel(player.level)">
+                @if (player.level === 5) {
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v10"/></svg>
+                } @else if (player.level === 7) {
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 15l4-7 4 7"/></svg>
+                } @else {
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M7 15l5-7 5 7M9.5 15l2.5-3.5 2.5 3.5"/></svg>
+                }
+              </span>
+              <button type="button" class="row-action" (click)="startEdit(player)" aria-label="Modifier">✎</button>
+              <button type="button" class="row-action delete" (click)="removePlayer(player)" aria-label="Supprimer">×</button>
+            }
+          </div>
+        } @empty {
+          <div class="empty-list">Aucun joueur trouve</div>
+        }
+      </div>
+    </aside>
+
+    <section class="teams-board pitch-board">
+      <div class="level-legend" aria-label="Explication des niveaux">
+        <span class="legend-title">Niveaux</span>
+        <span class="legend-item">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v10"/></svg>
+          Moyen
+        </span>
+        <span class="legend-item">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 15l4-7 4 7"/></svg>
+          Bon
+        </span>
+        <span class="legend-item">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M7 15l5-7 5 7M9.5 15l2.5-3.5 2.5 3.5"/></svg>
+          Très bon
+        </span>
+      </div>
+
+      <div class="pitch-heading">
+        <div class="team-title team-a-title"><span>Equipe A</span><strong>{{ teamATotal() }} pts</strong></div>
+        <div class="pitch-score">{{ difference() }}</div>
+        <div class="team-title team-b-title"><span>Equipe B</span><strong>{{ teamBTotal() }} pts</strong></div>
+      </div>
+
+      <div class="football-field" aria-label="Terrain de football avec les deux équipes">
+        <div class="field-line field-half"></div>
+        <div class="field-line field-circle"></div>
+        <div class="field-box field-box-a"></div>
+        <div class="field-box field-box-b"></div>
+        <div class="field-goal field-goal-a"></div>
+        <div class="field-goal field-goal-b"></div>
+
+        @for (player of teamAPlayers(); track player.id) {
+          <div class="field-player team-a-player"
+               cdkDrag
+               [cdkDragData]="player.id"
+               [style.left.%]="getFieldPosition(player.id).x"
+               [style.top.%]="getFieldPosition(player.id).y"
+               (cdkDragEnded)="onFieldDragEnded($event, 'A')"
+               [attr.aria-label]="player.name + ', niveau ' + levelLabel(player.level)">
+            <span class="field-player-avatar">{{ player.name.charAt(0).toUpperCase() }}</span>
+            <strong>{{ player.name }}</strong>
+            <span class="level-icon" [class]="'level-icon-' + player.level" [title]="levelLabel(player.level)">
+              @if (player.level === 5) {
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v10"/></svg>
+              } @else if (player.level === 7) {
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 15l4-7 4 7"/></svg>
+              } @else {
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M7 15l5-7 5 7M9.5 15l2.5-3.5 2.5 3.5"/></svg>
+              }
+            </span>
+          </div>
+        }
+        @for (player of teamBPlayers(); track player.id) {
+          <div class="field-player team-b-player"
+               cdkDrag
+               [cdkDragData]="player.id"
+               [style.left.%]="getFieldPosition(player.id).x"
+               [style.top.%]="getFieldPosition(player.id).y"
+               (cdkDragEnded)="onFieldDragEnded($event, 'B')"
+               [attr.aria-label]="player.name + ', niveau ' + levelLabel(player.level)">
+            <span class="field-player-avatar">{{ player.name.charAt(0).toUpperCase() }}</span>
+            <strong>{{ player.name }}</strong>
+            <span class="level-icon" [class]="'level-icon-' + player.level" [title]="levelLabel(player.level)">
+              @if (player.level === 5) {
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v10"/></svg>
+              } @else if (player.level === 7) {
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 15l4-7 4 7"/></svg>
+              } @else {
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M7 15l5-7 5 7M9.5 15l2.5-3.5 2.5 3.5"/></svg>
+              }
+            </span>
+          </div>
+        }
+      </div>
+    </section>
+  </div>
+
+  @if (bulkModalOpen()) {
+    <div class="modal-backdrop" role="presentation" (click)="closeBulkModal()">
+      <section class="bulk-modal" role="dialog" aria-modal="true" aria-labelledby="bulk-title" (click)="$event.stopPropagation()">
+        <header class="modal-header">
+          <div>
+            <span class="eyebrow">Import rapide</span>
+            <h2 id="bulk-title">{{ bulkNames().length ? 'Attribuer les niveaux' : 'Coller une liste de joueurs' }}</h2>
+          </div>
+          @if (bulkNames().length) {
+            <div class="modal-header-actions">
+              <button type="button" class="button ghost" (click)="backToBulkText()">Retour</button>
+              <button type="button" class="button primary" (click)="validateBulkPlayers(false)">Ajouter</button>
+              <button type="button" class="button validate" (click)="validateBulkPlayers(true)">Créer les équipes</button>
+              <button type="button" class="modal-close" (click)="closeBulkModal()" aria-label="Fermer">×</button>
+            </div>
+          } @else {
+            <button type="button" class="modal-close" (click)="closeBulkModal()" aria-label="Fermer">×</button>
+          }
+        </header>
+
+        @if (!bulkNames().length) {
+          <div class="bulk-step">
+            <p>Collez 18 prénoms, un prénom par ligne.</p>
+            <textarea
+              [ngModel]="bulkText()"
+              (ngModelChange)="bulkText.set($event)"
+              rows="12"
+              placeholder="Karim&#10;Nadia&#10;Yassin&#10;..."
+              aria-label="Liste brute des joueurs"></textarea>
+            @if (bulkError()) { <p class="form-error">{{ bulkError() }}</p> }
+            <div class="modal-actions">
+              <button type="button" class="button ghost" (click)="closeBulkModal()">Annuler</button>
+              <button type="button" class="button primary" (click)="prepareBulkPlayers()">Suivant</button>
+            </div>
+          </div>
+        } @else {
+          <div class="bulk-step">
+            <p>Choisissez le niveau de chaque joueur avant de créer les équipes.</p>
+            <div class="bulk-player-grid">
+              @for (name of bulkNames(); track $index) {
+                <label class="bulk-player-row">
+                  <span class="bulk-index">{{ $index + 1 }}</span>
+                  <strong>{{ name }}</strong>
+                  <select
+                    [ngModel]="bulkLevels()[$index]"
+                    (ngModelChange)="setBulkLevel($index, $event)"
+                    [attr.aria-label]="'Niveau de ' + name">
+                    @for (level of levelOptions; track level.value) {
+                      <option [ngValue]="level.value">{{ level.label }}</option>
+                    }
+                  </select>
+                </label>
+              }
+            </div>
+            @if (bulkError()) { <p class="form-error">{{ bulkError() }}</p> }
+            <div class="modal-actions">
+              <button type="button" class="button ghost" (click)="backToBulkText()">Modifier la liste</button>
+            </div>
+          </div>
+        }
+      </section>
+    </div>
+  }
+
+  @if (toast()) { <div class="toast">{{ toast() }}</div> }
+</main>
