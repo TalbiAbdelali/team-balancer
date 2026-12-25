@@ -108,6 +108,7 @@ export class App {
     }, 500);
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
       window.matchMedia('(max-width: 760px)').addEventListener('change', (event) => {
+        this.convertPositionsForLayout(event.matches);
         this.compactField.set(event.matches);
       });
     }
@@ -184,10 +185,19 @@ export class App {
   }
 
   parseBulkNames(text: string): string[] {
-    return text
-      .split(/\r?\n/)
-      .map((name) => name.trim())
-      .filter((name) => name.length > 0);
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const line of text.split(/\r?\n/)) {
+      const match = line.match(/^\s*\d+\.\s*(.+?)\s*$/u);
+      if (!match) continue;
+      const name = match[1].trim();
+      if (!name) continue;
+      const key = name.normalize('NFC').toLocaleLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      names.push(name);
+    }
+    return names;
   }
 
   setBulkLevel(index: number, level: number): void {
@@ -305,6 +315,18 @@ export class App {
 
   assignRandomFieldPositions(composition: TeamComposition): void {
     const positions: Record<string, { x: number; y: number }> = {};
+    if (this.compactField()) {
+      const teamASlots = [[20,18],[50,12],[80,18],[18,34],[50,32],[82,34],[28,44],[50,42],[72,44]];
+      const teamBSlots = [[20,58],[50,56],[80,58],[18,72],[50,70],[82,72],[28,86],[50,84],[72,86]];
+      teamASlots.forEach((slot,index) => {
+        positions[composition.teamA[index]]={x:slot[0],y:slot[1]};
+      });
+      teamBSlots.forEach((slot,index)=>{
+        positions[composition.teamB[index]]={x:slot[0],y:slot[1]};
+      });
+      this.playerPositions.set(positions);
+      return;
+    }
     const teamASlots = [
       [12, 50], [24, 18], [24, 82], [34, 34], [34, 66],
       [40, 12], [40, 50], [40, 88], [30, 50],
@@ -324,19 +346,41 @@ export class App {
   }
 
   getFieldPosition(id: string): { x: number; y: number } {
-    const position = this.playerPositions()[id] ?? { x: 50, y: 50 };
-    if (!this.compactField()) return position;
+    return this.playerPositions()[id] ?? { x: 50, y: 50 };
+  }
 
-    if (this.teamA().includes(id)) {
-      return {
-        x: 12 + position.y * 0.76,
-        y: 12 + (50 - position.x) / 38 * 30,
-      };
+  private convertPositionsForLayout(toCompact: boolean): void {
+    const current = this.playerPositions();
+    const converted: Record<string, { x: number; y: number }> = {};
+    for (const [id, position] of Object.entries(current)) {
+      if (toCompact) {
+        if (this.teamA().includes(id)) {
+          converted[id] = {
+            x: 12 + position.y * 0.76,
+            y: 12 + ((50 - position.x) / 38) * 30,
+          };
+        } else {
+          converted[id] = {
+            x: 12 + position.y * 0.76,
+            y: 58 + ((position.x - 52) / 36) * 30,
+          };
+        }
+      } else {
+        const compactY = position.y;
+        if (this.teamA().includes(id)) {
+          converted[id] = {
+            x: 50 - ((compactY - 12) / 30) * 38,
+            y: 12 + ((position.x - 12) / 76) * 100,
+          };
+        } else {
+          converted[id] = {
+            x: 52 + ((compactY - 58) / 30) * 36,
+            y: 12 + ((position.x - 12) / 76) * 100,
+          };
+        }
+      }
     }
-    return {
-      x: 12 + position.y * 0.76,
-      y: 58 + (position.x - 52) / 36 * 30,
-    };
+    this.playerPositions.set(converted);
   }
 
   onFieldDragEnded(event: CdkDragEnd, team: 'A' | 'B'): void {
@@ -344,18 +388,14 @@ export class App {
     const field = element.closest('.football-field') as HTMLElement | null;
     if (!field) return;
     const fieldRect = field.getBoundingClientRect();
-    const playerRect = element.getBoundingClientRect();
-    const centerX = playerRect.left - fieldRect.left + playerRect.width / 2;
-    const centerY = playerRect.top - fieldRect.top + playerRect.height / 2;
-    let x = Math.max(2, Math.min(98, centerX / fieldRect.width * 100));
-    let y = Math.max(5, Math.min(95, centerY / fieldRect.height * 100));
-    if (this.compactField()) {
-      if (team === 'A') y = Math.min(48, y);
-      if (team === 'B') y = Math.max(52, y);
-    } else {
-      if (team === 'A') x = Math.min(48, x);
-      if (team === 'B') x = Math.max(52, x);
-    }
+    const dropPoint = event.dropPoint ?? {
+      x: fieldRect.left + fieldRect.width / 2,
+      y: fieldRect.top + fieldRect.height / 2,
+    };
+    let displayX = Math.max(2, Math.min(98, (dropPoint.x - fieldRect.left) / fieldRect.width * 100));
+    let displayY = Math.max(5, Math.min(95, (dropPoint.y - fieldRect.top) / fieldRect.height * 100));
+    const x = displayX;
+    const y = displayY;
     const id = String(event.source.data);
     event.source.reset();
     this.playerPositions.update((positions) => ({
@@ -582,8 +622,9 @@ export class App {
 
   exportData(): void {
     this.mobileMenuOpen.set(false);
-    const width = 1200;
-    const height = 700;
+    const compact = this.compactField();
+    const width = compact ? 800 : 1200;
+    const height = compact ? 1200 : 800;
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -596,31 +637,39 @@ export class App {
     context.fillStyle = '#edf5ef';
     context.fillRect(0, 0, width, height);
     context.fillStyle = '#3f9b63';
-    context.fillRect(40, 40, 1120, 620);
+    context.fillRect(40, 40, width - 80, height - 80);
     context.strokeStyle = '#ffffff';
     context.lineWidth = 7;
     context.strokeRect(44, 44, 1112, 612);
     context.beginPath();
-    context.moveTo(600, 44);
-    context.lineTo(600, 656);
+    if (compact) {
+      context.moveTo(44, height / 2);
+      context.lineTo(width - 44, height / 2);
+    } else {
+      context.moveTo(width / 2, 44);
+      context.lineTo(width / 2, height - 44);
+    }
     context.stroke();
     context.beginPath();
-    context.arc(600, 350, 75, 0, Math.PI * 2);
+    context.arc(width / 2, height / 2, 75, 0, Math.PI * 2);
     context.stroke();
-    context.strokeRect(44, 220, 150, 260);
-    context.strokeRect(1006, 220, 150, 260);
-    context.strokeRect(44, 275, 55, 150);
-    context.strokeRect(1101, 275, 55, 150);
+    if (compact) {
+      context.strokeRect(width / 2 - 150, 44, 300, 150);
+      context.strokeRect(width / 2 - 150, height - 194, 300, 150);
+    } else {
+      context.strokeRect(44, height / 2 - 130, 150, 260);
+      context.strokeRect(width - 194, height / 2 - 130, 150, 260);
+    }
 
     context.fillStyle = '#17352a';
     context.font = '700 24px Arial';
     context.textAlign = 'center';
-    context.fillText('TEAM BALANCER', 600, 29);
+    context.fillText('TEAM BALANCER', width / 2, 29);
 
     const drawPlayer = (player: Player, team: 'A' | 'B') => {
       const position = this.getFieldPosition(player.id);
-      const x = position.x / 100 * width;
-      const y = position.y / 100 * height;
+      const x = 40 + position.x / 100 * (width - 80);
+      const y = 40 + position.y / 100 * (height - 80);
       const fill = team === 'A' ? '#3d73b9' : '#17785a';
       context.beginPath();
       context.arc(x, y, 31, 0, Math.PI * 2);
@@ -633,13 +682,6 @@ export class App {
       context.font = '700 17px Arial';
       context.textAlign = 'center';
       context.fillText(player.name.slice(0, 12), x, y - 3);
-      context.fillStyle = '#ffffff';
-      context.beginPath();
-      context.roundRect(x - 31, y + 36, 62, 23, 11);
-      context.fill();
-      context.fillStyle = fill;
-      context.font = '700 12px Arial';
-      context.fillText(this.levelLabel(player.level), x, y + 52);
     };
 
     this.teamAPlayers().forEach((player) => drawPlayer(player, 'A'));

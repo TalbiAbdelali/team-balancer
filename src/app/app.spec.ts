@@ -24,7 +24,7 @@ describe('App', () => {
   it('should parse only one name per line', () => {
     const fixture = TestBed.createComponent(App);
     const app = fixture.componentInstance;
-    expect(app.parseBulkNames(' Jean \r\nMath\nKarim\n')).toEqual(['Jean', 'Math', 'Karim']);
+    expect(app.parseBulkNames('Liste du match\n1. Jean\nTexte inutile\n2. Math\n3. Karim\n3. Karim\n')).toEqual(['Jean', 'Math', 'Karim']);
   });
 
   it('should start and navigate the onboarding guide', () => {
