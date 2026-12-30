@@ -65,6 +65,7 @@ export class App {
     { selector: '#tour-bulk', title: 'Importer rapidement', text: 'Utilisez ce bouton pour ouvrir la liste brute ou importer un fichier texte contenant 18 prénoms.' },
     { selector: '#tour-generate', title: 'Créer les équipes', text: 'Après 18 joueurs, ce bouton lance la recherche exhaustive pour obtenir la meilleure répartition.' },
     { selector: '#tour-pitch', title: 'Terrain interactif', text: 'Les joueurs sont placés automatiquement. Faites-les glisser librement pour ajuster les positions.' },
+    { selector: '#tour-substitutes', title: 'Gérer les remplaçants', text: 'Les joueurs non titulaires apparaissent ici. Utilisez les boutons pour les affecter à une équipe.' },
     { selector: '#tour-level-legend', title: 'Lire les niveaux', text: 'Les icônes expliquent les trois niveaux. Passez le curseur ou consultez cette légende pour les identifier.' },
     { selector: '#tour-export', title: 'Partager les équipes', text: 'Exporter la photo télécharge une image PNG du terrain avec les positions actuelles.' },
     { selector: '#tour-validation', title: 'Contrôles et validation', text: 'Annulez, restaurez la composition initiale ou validez les équipes une fois les effectifs terminés.' },
@@ -88,6 +89,9 @@ export class App {
     this.teamA().map((id) => this.playersService.getById(id)).filter((player): player is Player => !!player));
   readonly teamBPlayers = computed(() =>
     this.teamB().map((id) => this.playersService.getById(id)).filter((player): player is Player => !!player));
+  readonly substitutes = computed(() =>
+    this.players().filter((player) =>
+      !this.teamA().includes(player.id) && !this.teamB().includes(player.id)));
   readonly teamATotal = computed(() => this.teamAPlayers().reduce((sum, player) => sum + player.level, 0));
   readonly teamBTotal = computed(() => this.teamBPlayers().reduce((sum, player) => sum + player.level, 0));
   readonly teamAAverage = computed(() => this.teamAPlayers().length ? this.teamATotal() / this.teamAPlayers().length : 0);
@@ -188,7 +192,7 @@ export class App {
     const names: string[] = [];
     const seen = new Set<string>();
     for (const line of text.split(/\r?\n/)) {
-      const match = line.match(/^\s*\d+\.\s*(.+?)\s*$/u);
+      const match = line.match(/^\s*\d+\s*[^\p{L}\p{N}\s]\s*(.+?)\s*$/u);
       if (!match) continue;
       const name = match[1].trim();
       if (!name) continue;
@@ -313,16 +317,39 @@ export class App {
     this.assignRandomFieldPositions(result);
   }
 
+  moveToSubstitute(playerId: string): void {
+    if (!this.teamA().includes(playerId) && !this.teamB().includes(playerId)) return;
+    this.pushHistory();
+    this.teamA.update((ids) => ids.filter((id) => id !== playerId));
+    this.teamB.update((ids) => ids.filter((id) => id !== playerId));
+    this.playerPositions.update((positions) => {
+      const next = { ...positions };
+      delete next[playerId];
+      return next;
+    });
+  }
+
+  moveSubstituteToTeam(playerId: string, team: 'A' | 'B'): void {
+    const target = team === 'A' ? this.teamA : this.teamB;
+    if (target().length >= 9) {
+      this.showToast(`Equipe ${team} complete`);
+      return;
+    }
+    if (!this.substitutes().some((player) => player.id === playerId)) return;
+    this.pushHistory();
+    target.update((ids) => [...ids, playerId]);
+  }
+
   assignRandomFieldPositions(composition: TeamComposition): void {
     const positions: Record<string, { x: number; y: number }> = {};
     if (this.compactField()) {
       const teamASlots = [[20,18],[50,12],[80,18],[18,34],[50,32],[82,34],[28,44],[50,42],[72,44]];
       const teamBSlots = [[20,58],[50,56],[80,58],[18,72],[50,70],[82,72],[28,86],[50,84],[72,86]];
       teamASlots.forEach((slot,index) => {
-        positions[composition.teamA[index]]={x:slot[0],y:slot[1]};
+        positions[composition.teamA[index]] = { x: slot[0], y: slot[1] };
       });
-      teamBSlots.forEach((slot,index)=>{
-        positions[composition.teamB[index]]={x:slot[0],y:slot[1]};
+      teamBSlots.forEach((slot,index) => {
+        positions[composition.teamB[index]] = { x: slot[0], y: slot[1] };
       });
       this.playerPositions.set(positions);
       return;
@@ -349,6 +376,18 @@ export class App {
     return this.playerPositions()[id] ?? { x: 50, y: 50 };
   }
 
+  getShortName(player: Player): string {
+    const normalized = player.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase();
+    const prefix = normalized.slice(0, 4);
+    const matching = this.players()
+      .map((item) => item.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase())
+      .filter((name) => name.slice(0, 4) === prefix)
+      .sort((a, b) => a.localeCompare(b));
+    const fullNormalized = normalized;
+    const identifier = matching.indexOf(fullNormalized) + 1;
+    return `${prefix}. ${identifier > 0 ? identifier : 1}`;
+  }
+
   private convertPositionsForLayout(toCompact: boolean): void {
     const current = this.playerPositions();
     const converted: Record<string, { x: number; y: number }> = {};
@@ -366,15 +405,14 @@ export class App {
           };
         }
       } else {
-        const compactY = position.y;
         if (this.teamA().includes(id)) {
           converted[id] = {
-            x: 50 - ((compactY - 12) / 30) * 38,
+            x: 50 - ((position.y - 12) / 30) * 38,
             y: 12 + ((position.x - 12) / 76) * 100,
           };
         } else {
           converted[id] = {
-            x: 52 + ((compactY - 58) / 30) * 36,
+            x: 52 + ((position.y - 58) / 30) * 36,
             y: 12 + ((position.x - 12) / 76) * 100,
           };
         }
@@ -392,15 +430,21 @@ export class App {
       x: fieldRect.left + fieldRect.width / 2,
       y: fieldRect.top + fieldRect.height / 2,
     };
-    let displayX = Math.max(2, Math.min(98, (dropPoint.x - fieldRect.left) / fieldRect.width * 100));
-    let displayY = Math.max(5, Math.min(95, (dropPoint.y - fieldRect.top) / fieldRect.height * 100));
-    const x = displayX;
-    const y = displayY;
+    const playerRect = element.getBoundingClientRect();
+    const finalPoint = this.compactField()
+      ? dropPoint
+      : (playerRect.width > 0 && playerRect.height > 0
+        ? { x: playerRect.left + playerRect.width / 2, y: playerRect.top + playerRect.height / 2 }
+        : dropPoint);
+    const contentLeft = fieldRect.left + field.clientLeft;
+    const contentTop = fieldRect.top + field.clientTop;
+    const displayX = Math.max(2, Math.min(98, (finalPoint.x - contentLeft) / field.clientWidth * 100));
+    const displayY = Math.max(5, Math.min(95, (finalPoint.y - contentTop) / field.clientHeight * 100));
     const id = String(event.source.data);
     event.source.reset();
     this.playerPositions.update((positions) => ({
       ...positions,
-      [id]: { x, y },
+      [id]: { x: displayX, y: displayY },
     }));
   }
 
@@ -552,12 +596,14 @@ export class App {
       this.finishTour();
       return;
     }
+    this.mobileMenuOpen.set(false);
     this.tourIndex.update((index) => index + 1);
     this.updateTourPosition();
   }
 
   previousTourStep(): void {
     if (this.tourIndex() === 0) return;
+    this.mobileMenuOpen.set(false);
     this.tourIndex.update((index) => index - 1);
     this.updateTourPosition();
   }
@@ -585,8 +631,9 @@ export class App {
 
   private updateTourPosition(): void {
     const step = this.tourSteps[this.tourIndex()];
+    this.mobileMenuOpen.set(false);
     if (this.compactField() && (step.selector === '#tour-bulk' || step.selector === '#tour-export')) {
-      this.mobileMenuOpen.set(true);
+      window.setTimeout(() => this.mobileMenuOpen.set(true), 180);
     }
     const target = document.querySelector<HTMLElement>(step.selector);
     if (!target) return;
@@ -636,52 +683,109 @@ export class App {
 
     context.fillStyle = '#edf5ef';
     context.fillRect(0, 0, width, height);
-    context.fillStyle = '#3f9b63';
-    context.fillRect(40, 40, width - 80, height - 80);
-    context.strokeStyle = '#ffffff';
-    context.lineWidth = 7;
-    context.strokeRect(44, 44, 1112, 612);
-    context.beginPath();
-    if (compact) {
-      context.moveTo(44, height / 2);
-      context.lineTo(width - 44, height / 2);
-    } else {
-      context.moveTo(width / 2, 44);
-      context.lineTo(width / 2, height - 44);
+
+    const fieldX = compact ? 30 : 40;
+    const fieldY = compact ? 70 : 60;
+    const fieldW = width - fieldX * 2;
+    const fieldH = height - fieldY - 40;
+
+    for (let stripe = 0; stripe < 10; stripe++) {
+      context.fillStyle = stripe % 2 === 0 ? '#3f9b63' : '#46a66a';
+      if (compact) {
+        context.fillRect(fieldX, fieldY + stripe * fieldH / 10, fieldW, fieldH / 10);
+      } else {
+        context.fillRect(fieldX + stripe * fieldW / 10, fieldY, fieldW / 10, fieldH);
+      }
     }
-    context.stroke();
-    context.beginPath();
-    context.arc(width / 2, height / 2, 75, 0, Math.PI * 2);
-    context.stroke();
+
+    context.strokeStyle = '#ffffff';
+    context.lineWidth = compact ? 6 : 8;
+    context.strokeRect(fieldX, fieldY, fieldW, fieldH);
+
     if (compact) {
-      context.strokeRect(width / 2 - 150, 44, 300, 150);
-      context.strokeRect(width / 2 - 150, height - 194, 300, 150);
+      context.beginPath();
+      context.moveTo(fieldX, fieldY + fieldH / 2);
+      context.lineTo(fieldX + fieldW, fieldY + fieldH / 2);
+      context.stroke();
+      context.beginPath();
+      context.arc(width / 2, fieldY + fieldH / 2, 80, 0, Math.PI * 2);
+      context.stroke();
+      context.fillStyle = '#ffffff';
+      context.beginPath();
+      context.arc(width / 2, fieldY + fieldH / 2, 5, 0, Math.PI * 2);
+      context.fill();
+
+      context.strokeRect(width / 2 - 180, fieldY, 360, 155);
+      context.strokeRect(width / 2 - 110, fieldY, 220, 65);
+      context.strokeRect(width / 2 - 180, fieldY + fieldH - 155, 360, 155);
+      context.strokeRect(width / 2 - 110, fieldY + fieldH - 65, 220, 65);
+      context.beginPath();
+      context.arc(width / 2, fieldY + 185, 5, 0, Math.PI * 2);
+      context.arc(width / 2, fieldY + fieldH - 185, 5, 0, Math.PI * 2);
+      context.fill();
+      context.beginPath();
+      context.arc(width / 2, fieldY + 185, 90, 0.2, Math.PI - 0.2);
+      context.stroke();
+      context.beginPath();
+      context.arc(width / 2, fieldY + fieldH - 185, 90, Math.PI + 0.2, Math.PI * 2 - 0.2);
+      context.stroke();
+      context.strokeRect(fieldX - 3, fieldY - 25, 90, 25);
+      context.strokeRect(width - fieldX - 87, fieldY - 25, 90, 25);
+      context.strokeRect(fieldX - 3, fieldY + fieldH, 90, 25);
+      context.strokeRect(width - fieldX - 87, fieldY + fieldH, 90, 25);
     } else {
-      context.strokeRect(44, height / 2 - 130, 150, 260);
-      context.strokeRect(width - 194, height / 2 - 130, 150, 260);
+      context.beginPath();
+      context.moveTo(width / 2, fieldY);
+      context.lineTo(width / 2, fieldY + fieldH);
+      context.stroke();
+      context.beginPath();
+      context.arc(width / 2, fieldY + fieldH / 2, 82, 0, Math.PI * 2);
+      context.stroke();
+      context.fillStyle = '#ffffff';
+      context.beginPath();
+      context.arc(width / 2, fieldY + fieldH / 2, 5, 0, Math.PI * 2);
+      context.fill();
+
+      context.strokeRect(fieldX, fieldY + fieldH / 2 - 190, 180, 380);
+      context.strokeRect(fieldX, fieldY + fieldH / 2 - 105, 70, 210);
+      context.strokeRect(fieldX + fieldW - 180, fieldY + fieldH / 2 - 190, 180, 380);
+      context.strokeRect(fieldX + fieldW - 70, fieldY + fieldH / 2 - 105, 70, 210);
+      context.beginPath();
+      context.arc(fieldX + 125, fieldY + fieldH / 2, 5, 0, Math.PI * 2);
+      context.arc(fieldX + fieldW - 125, fieldY + fieldH / 2, 5, 0, Math.PI * 2);
+      context.fill();
+      context.beginPath();
+      context.arc(fieldX + 125, fieldY + fieldH / 2, 90, -0.9, 0.9);
+      context.stroke();
+      context.beginPath();
+      context.arc(fieldX + fieldW - 125, fieldY + fieldH / 2, 90, Math.PI - 0.9, Math.PI + 0.9);
+      context.stroke();
+      context.strokeRect(fieldX - 25, fieldY + fieldH / 2 - 55, 25, 110);
+      context.strokeRect(fieldX + fieldW, fieldY + fieldH / 2 - 55, 25, 110);
     }
 
     context.fillStyle = '#17352a';
     context.font = '700 24px Arial';
     context.textAlign = 'center';
-    context.fillText('TEAM BALANCER', width / 2, 29);
+    context.fillText('TEAM BALANCER', width / 2, 34);
 
     const drawPlayer = (player: Player, team: 'A' | 'B') => {
       const position = this.getFieldPosition(player.id);
-      const x = 40 + position.x / 100 * (width - 80);
-      const y = 40 + position.y / 100 * (height - 80);
+      const x = fieldX + position.x / 100 * fieldW;
+      const y = fieldY + position.y / 100 * fieldH;
       const fill = team === 'A' ? '#3d73b9' : '#17785a';
+      const radius = compact ? 30 : 31;
       context.beginPath();
-      context.arc(x, y, 31, 0, Math.PI * 2);
+      context.arc(x, y, radius, 0, Math.PI * 2);
       context.fillStyle = fill;
       context.fill();
       context.strokeStyle = '#ffffff';
       context.lineWidth = 5;
       context.stroke();
       context.fillStyle = '#ffffff';
-      context.font = '700 17px Arial';
+      context.font = `700 ${compact ? 13 : 15}px Arial`;
       context.textAlign = 'center';
-      context.fillText(player.name.slice(0, 12), x, y - 3);
+      context.fillText(this.getShortName(player), x, y + 5);
     };
 
     this.teamAPlayers().forEach((player) => drawPlayer(player, 'A'));

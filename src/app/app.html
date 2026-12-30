@@ -156,7 +156,8 @@
                (cdkDragEnded)="onFieldDragEnded($event, 'A')"
                [attr.aria-label]="player.name + ', niveau ' + levelLabel(player.level)">
             <span class="field-player-avatar">{{ player.name.charAt(0).toUpperCase() }}</span>
-            <strong>{{ player.name }}</strong>
+            <strong>{{ getShortName(player) }}</strong>
+            <button type="button" class="field-substitute-button" (click)="moveToSubstitute(player.id)" [attr.aria-label]="'Passer ' + player.name + ' remplaçant'">R</button>
           </div>
         }
         @for (player of teamBPlayers(); track player.id) {
@@ -168,10 +169,33 @@
                (cdkDragEnded)="onFieldDragEnded($event, 'B')"
                [attr.aria-label]="player.name + ', niveau ' + levelLabel(player.level)">
             <span class="field-player-avatar">{{ player.name.charAt(0).toUpperCase() }}</span>
-            <strong>{{ player.name }}</strong>
+            <strong>{{ getShortName(player) }}</strong>
+            <button type="button" class="field-substitute-button" (click)="moveToSubstitute(player.id)" [attr.aria-label]="'Passer ' + player.name + ' remplaçant'">R</button>
           </div>
         }
       </div>
+
+      <section class="substitutes-section" id="tour-substitutes" aria-label="Joueurs remplaçants">
+        <div class="substitutes-heading">
+          <span>Remplaçants</span>
+          <strong>{{ substitutes().length }}</strong>
+        </div>
+        <div class="substitutes-list">
+          @for (player of substitutes(); track player.id) {
+            <article class="substitute-card">
+              <div class="substitute-avatar" [class]="levelClass(player.level)">{{ player.name.charAt(0).toUpperCase() }}</div>
+              <div class="substitute-copy">
+                <strong>{{ player.name }}</strong>
+                <span>Niveau {{ levelLabel(player.level) }}</span>
+              </div>
+              <button type="button" class="substitute-team-button team-a-button" (click)="moveSubstituteToTeam(player.id, 'A')">Equipe A</button>
+              <button type="button" class="substitute-team-button team-b-button" (click)="moveSubstituteToTeam(player.id, 'B')">Equipe B</button>
+            </article>
+          } @empty {
+            <div class="substitutes-empty">Tous les joueurs sont titulaires</div>
+          }
+        </div>
+      </section>
     </section>
   </div>
 
