@@ -5,18 +5,20 @@ import { TeamComposition } from '../models/team.model';
 @Injectable({ providedIn: 'root' })
 export class BalancingService {
   generateBalancedTeams(players: Player[]): TeamComposition | null {
-    if (players.length !== 18) return null;
-    const levelById = new Map(players.map((player) => [player.id, player.level]));
+    if (!players.length) return null;
+    const principal = players.slice(0, 18);
+    const levelById = new Map(principal.map((player) => [player.id, player.level]));
     let bestDifference = Number.POSITIVE_INFINITY;
     const bestTeams: TeamComposition[] = [];
-    const indexes = Array.from({ length: 18 }, (_, index) => index);
+    const teamASize = principal.length >= 2 ? Math.ceil(principal.length / 2) : principal.length;
+    const indexes = Array.from({ length: principal.length }, (_, index) => index);
     const combination: number[] = [];
 
     const search = (start: number, chosen: number): void => {
-      if (chosen === 9) {
+      if (chosen === teamASize) {
         const teamAIds = combination.map((index) => players[index].id);
         const teamASet = new Set(teamAIds);
-        const teamBIds = players.filter((player) => !teamASet.has(player.id)).map((player) => player.id);
+        const teamBIds = principal.filter((player) => !teamASet.has(player.id)).map((player) => player.id);
         const totalA = teamAIds.reduce((sum, id) => sum + (levelById.get(id) ?? 0), 0);
         const totalB = teamBIds.reduce((sum, id) => sum + (levelById.get(id) ?? 0), 0);
         const difference = Math.abs(totalA - totalB);
@@ -29,8 +31,8 @@ export class BalancingService {
         }
         return;
       }
-      const needed = 9 - chosen;
-      for (let index = start; index <= 18 - needed; index++) {
+      const needed = teamASize - chosen;
+      for (let index = start; index <= principal.length - needed; index++) {
         combination.push(indexes[index]);
         search(index + 1, chosen + 1);
         combination.pop();

@@ -87,4 +87,24 @@ describe('App', () => {
     expect(app.teamA()).toContain('1');
     expect(app.substitutes().map((player) => player.id)).not.toContain('1');
   });
+
+  it('should classify only extra players as substitutes', () => {
+    const fixture = TestBed.createComponent(App);
+    const app = fixture.componentInstance;
+    const now = new Date(0).toISOString();
+    for (const count of [15, 18, 19, 20, 22, 25]) {
+      const players = Array.from({ length: count }, (_, index) => ({
+        id: `p${index}`,
+        name: `Joueur ${index + 1}`,
+        level: 5,
+        createdAt: now,
+      }));
+      app.playersService.setPlayers(players);
+      app.generateTeams();
+      expect(app.teamA().length + app.teamB().length).toBe(Math.min(count, 18));
+      expect(app.substituteCount()).toBe(Math.max(0, count - 18));
+      expect(app.substitutes().length).toBe(Math.max(0, count - 18));
+      expect(new Set([...app.teamA(), ...app.teamB(), ...app.substitutes().map((player) => player.id)]).size).toBe(count);
+    }
+  });
 });
