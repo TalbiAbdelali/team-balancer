@@ -41,7 +41,16 @@ describe('BalancingService', () => {
     expect(result.teamB.length).toBe(9);
   });
 
-  it('returns null unless exactly 18 players are supplied', () => {
-    expect(service.generateBalancedTeams(players(Array(17).fill(5)))).toBeNull();
+  it('balances variable principal counts dynamically', () => {
+    const fifteen = service.generateBalancedTeams(players(Array(15).fill(5)))!;
+    expect(fifteen.teamA.length + fifteen.teamB.length).toBe(15);
+    expect(fifteen.teamA.length).toBe(8);
+    expect(fifteen.teamB.length).toBe(7);
+
+    for (const count of [19, 20, 22, 25]) {
+      const result = service.generateBalancedTeams(players(Array(count).fill(5)))!;
+      expect(result.teamA.length).toBe(9);
+      expect(result.teamB.length).toBe(9);
+    }
   });
 });

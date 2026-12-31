@@ -31,7 +31,7 @@
       <span class="status-pill" [class]="'status-' + status().tone">{{ status().label }}</span>
     </div>
     <div class="summary-actions" id="tour-validation">
-      <button class="button primary" id="tour-generate" type="button" (click)="generateTeams()" [disabled]="!canGenerate()" title="18 joueurs requis">
+      <button class="button primary" id="tour-generate" type="button" (click)="generateTeams()" [disabled]="!canGenerate()" title="Au moins 1 joueur requis">
         {{ teamA().length ? 'Nouvelle repartition' : 'Generer les equipes' }}
       </button>
       <button class="icon-button" type="button" (click)="undo()" [disabled]="!undoStack().length" aria-label="Annuler">↶</button>
@@ -46,11 +46,11 @@
       <div class="panel-heading">
         <div>
           <span class="eyebrow">Effectif</span>
-          <h2>Joueurs <b>{{ players().length }}/18</b></h2>
+          <h2>Joueurs <b>{{ players().length }} total</b></h2>
         </div>
       </div>
       <div class="progress-track" aria-label="Progression des joueurs">
-        <span [style.width.%]="players().length / 18 * 100"></span>
+        <span [style.width.%]="principalCount() / 18 * 100"></span>
       </div>
 
       <form class="player-form" id="tour-player-form" (ngSubmit)="addPlayer()">
@@ -157,7 +157,6 @@
                [attr.aria-label]="player.name + ', niveau ' + levelLabel(player.level)">
             <span class="field-player-avatar">{{ player.name.charAt(0).toUpperCase() }}</span>
             <strong>{{ getShortName(player) }}</strong>
-            <button type="button" class="field-substitute-button" (click)="moveToSubstitute(player.id)" [attr.aria-label]="'Passer ' + player.name + ' remplaçant'">R</button>
           </div>
         }
         @for (player of teamBPlayers(); track player.id) {
@@ -170,10 +169,25 @@
                [attr.aria-label]="player.name + ', niveau ' + levelLabel(player.level)">
             <span class="field-player-avatar">{{ player.name.charAt(0).toUpperCase() }}</span>
             <strong>{{ getShortName(player) }}</strong>
-            <button type="button" class="field-substitute-button" (click)="moveToSubstitute(player.id)" [attr.aria-label]="'Passer ' + player.name + ' remplaçant'">R</button>
           </div>
         }
       </div>
+
+      <section class="substitute-bench" aria-label="Banc des joueurs remplaçants">
+        <div class="bench-heading">
+          <span>Banc</span>
+          <strong>{{ substitutes().length }}</strong>
+        </div>
+        <div class="bench-list">
+          @for (player of substitutes(); track player.id) {
+            <article class="bench-player">
+              <span class="bench-avatar" [class]="levelClass(player.level)">{{ getShortName(player) }}</span>
+            </article>
+          } @empty {
+            <span class="bench-empty">Aucun remplaçant</span>
+          }
+        </div>
+      </section>
 
       <section class="substitutes-section" id="tour-substitutes" aria-label="Joueurs remplaçants">
         <div class="substitutes-heading">

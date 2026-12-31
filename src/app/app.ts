@@ -23,6 +23,9 @@ export class App {
   readonly players = this.playersService.players;
   readonly teamA = signal<string[]>([]);
   readonly teamB = signal<string[]>([]);
+  readonly mainPlayerCapacity = 18;
+  readonly principalCount = computed(() => Math.min(this.players().length, this.mainPlayerCapacity));
+  readonly substituteCount = computed(() => Math.max(0, this.players().length - this.mainPlayerCapacity));
   readonly initialTeams = signal<TeamComposition | null>(null);
   readonly validatedMatch = signal<MatchComposition | null>(null);
   readonly darkMode = signal(false);
@@ -62,8 +65,8 @@ export class App {
   readonly tourSteps: Array<{ selector: string; title: string; text: string }> = [
     { selector: '#tour-players', title: 'Gestion des joueurs', text: 'Cette liste centralise les joueurs. Vous pouvez modifier, rechercher, supprimer ou consulter leur niveau.' },
     { selector: '#tour-player-form', title: 'Ajouter un joueur', text: 'Saisissez un prénom et choisissez Moyen, Bon ou Très bon, puis cliquez sur Ajouter.' },
-    { selector: '#tour-bulk', title: 'Importer rapidement', text: 'Utilisez ce bouton pour ouvrir la liste brute ou importer un fichier texte contenant 18 prénoms.' },
-    { selector: '#tour-generate', title: 'Créer les équipes', text: 'Après 18 joueurs, ce bouton lance la recherche exhaustive pour obtenir la meilleure répartition.' },
+    { selector: '#tour-bulk', title: 'Importer rapidement', text: 'Utilisez ce bouton pour saisir ou importer une liste de 10 joueurs ou davantage; les joueurs supplémentaires deviennent remplaçants.' },
+    { selector: '#tour-generate', title: 'Créer les équipes', text: 'Ce bouton répartit jusqu’à 18 joueurs principaux, puis affiche les éventuels joueurs supplémentaires sur le banc.' },
     { selector: '#tour-pitch', title: 'Terrain interactif', text: 'Les joueurs sont placés automatiquement. Faites-les glisser librement pour ajuster les positions.' },
     { selector: '#tour-substitutes', title: 'Gérer les remplaçants', text: 'Les joueurs non titulaires apparaissent ici. Utilisez les boutons pour les affecter à une équipe.' },
     { selector: '#tour-level-legend', title: 'Lire les niveaux', text: 'Les icônes expliquent les trois niveaux. Passez le curseur ou consultez cette légende pour les identifier.' },
@@ -98,10 +101,10 @@ export class App {
   readonly teamBAverage = computed(() => this.teamBPlayers().length ? this.teamBTotal() / this.teamBPlayers().length : 0);
   readonly difference = computed(() => Math.abs(this.teamATotal() - this.teamBTotal()));
   readonly status = computed(() => this.balancing.getStatus(this.difference()));
-  readonly canGenerate = computed(() => this.players().length === 18);
+  readonly canGenerate = computed(() => this.players().length > 0);
   readonly canValidate = computed(() =>
-    this.teamA().length === 9 && this.teamB().length === 9
-    && new Set([...this.teamA(), ...this.teamB()]).size === 18
+    this.teamA().length + this.teamB().length === this.principalCount()
+    && new Set([...this.teamA(), ...this.teamB()]).size === this.principalCount()
     && [...this.teamA(), ...this.teamB()].every((id) => this.players().some((player) => player.id === id)));
 
   constructor() {
@@ -173,18 +176,17 @@ export class App {
   prepareBulkPlayers(): void {
     const rawNames = this.parseBulkNames(this.bulkText());
     const uniqueNames = [...new Set(rawNames.map((name) => name.toLocaleLowerCase()))];
-
-    if (rawNames.length !== 18) {
-      this.bulkError.set(`La liste doit contenir exactement 18 joueurs (actuellement ${rawNames.length}).`);
+    if (!rawNames.length) {
+      this.bulkError.set('Aucun joueur valide detecte.');
       return;
     }
-    if (uniqueNames.length !== 18) {
+    if (uniqueNames.length !== rawNames.length) {
       this.bulkError.set('Chaque joueur doit avoir un nom unique.');
       return;
     }
 
     this.bulkNames.set(rawNames);
-    this.bulkLevels.set(Array(18).fill(5));
+    this.bulkLevels.set(Array(rawNames.length).fill(5));
     this.bulkError.set('');
   }
 
@@ -216,7 +218,7 @@ export class App {
   validateBulkPlayers(generateTeamsAfterAdd: boolean = true): void {
     const names = this.bulkNames();
     const levels = this.bulkLevels();
-    if (names.length !== 18 || levels.length !== 18
+    if (!names.length || levels.length !== names.length
       || levels.some((level) => ![5, 7, 10].includes(level))) {
       this.bulkError.set('Attribuez Moyen, Bon ou Très bon à chaque joueur.');
       return;
@@ -241,7 +243,7 @@ export class App {
     this.validatedMatch.set(null);
     this.playerPositions.set({});
     this.bulkModalOpen.set(false);
-    this.showToast('Liste de 18 joueurs importee');
+    this.showToast(`Liste de ${players.length} joueurs importee`);
 
     if (generateTeamsAfterAdd) {
       const result = this.balancing.generateBalancedTeams(players);
@@ -320,8 +322,18 @@ export class App {
   moveToSubstitute(playerId: string): void {
     if (!this.teamA().includes(playerId) && !this.teamB().includes(playerId)) return;
     this.pushHistory();
-    this.teamA.update((ids) => ids.filter((id) => id !== playerId));
-    this.teamB.update((ids) => ids.filter((id) => id !== playerId));
+    const extras = this.substitutes();
+    if (extras.length > 0 && this.players().length > this.mainPlayerCapacity) {
+      const replacement = extras[0];
+      if (this.teamA().includes(playerId)) {
+        this.teamA.update((ids) => ids.map((id) => id === playerId ? replacement.id : id));
+      } else {
+        this.teamB.update((ids) => ids.map((id) => id === playerId ? replacement.id : id));
+      }
+    } else {
+      this.teamA.update((ids) => ids.filter((id) => id !== playerId));
+      this.teamB.update((ids) => ids.filter((id) => id !== playerId));
+    }
     this.playerPositions.update((positions) => {
       const next = { ...positions };
       delete next[playerId];
@@ -331,13 +343,19 @@ export class App {
 
   moveSubstituteToTeam(playerId: string, team: 'A' | 'B'): void {
     const target = team === 'A' ? this.teamA : this.teamB;
-    if (target().length >= 9) {
-      this.showToast(`Equipe ${team} complete`);
-      return;
-    }
     if (!this.substitutes().some((player) => player.id === playerId)) return;
     this.pushHistory();
-    target.update((ids) => [...ids, playerId]);
+    if (target().length >= 9 || this.players().length >= this.mainPlayerCapacity) {
+      const targetList = team === 'A' ? this.teamA : this.teamB;
+      if (targetList().length >= 9) {
+        const demoted = targetList()[0];
+        targetList.update((ids) => [playerId, ...ids.filter((id) => id !== demoted)]);
+      } else {
+        targetList.update((ids) => [...ids, playerId]);
+      }
+    } else {
+      target.update((ids) => [...ids, playerId]);
+    }
   }
 
   assignRandomFieldPositions(composition: TeamComposition): void {
@@ -687,7 +705,7 @@ export class App {
     const fieldX = compact ? 30 : 40;
     const fieldY = compact ? 70 : 60;
     const fieldW = width - fieldX * 2;
-    const fieldH = height - fieldY - 40;
+    const fieldH = height - fieldY - (compact ? 180 : 120);
 
     for (let stripe = 0; stripe < 10; stripe++) {
       context.fillStyle = stripe % 2 === 0 ? '#3f9b63' : '#46a66a';
@@ -791,6 +809,33 @@ export class App {
     this.teamAPlayers().forEach((player) => drawPlayer(player, 'A'));
     this.teamBPlayers().forEach((player) => drawPlayer(player, 'B'));
 
+    const benchY = compact ? height - 105 : height - 70;
+    context.fillStyle = '#17352a';
+    context.fillRect(fieldX, benchY - 35, fieldW, compact ? 90 : 55);
+    context.fillStyle = '#ffffff';
+    context.font = `700 ${compact ? 15 : 14}px Arial`;
+    context.textAlign = 'left';
+    context.fillText('BANC', fieldX + 10, benchY - 10);
+    const benchPlayers = this.substitutes();
+    const benchStart = fieldX + (compact ? 80 : 100);
+    const benchGap = benchPlayers.length
+      ? Math.min(compact ? 95 : 110, (fieldW - (compact ? 100 : 120)) / Math.max(1, benchPlayers.length))
+      : 0;
+    benchPlayers.forEach((player, index) => {
+      const x = benchStart + index * benchGap;
+      context.beginPath();
+      context.arc(x, benchY + (compact ? 25 : 0), compact ? 20 : 18, 0, Math.PI * 2);
+      context.fillStyle = '#e7f3ed';
+      context.fill();
+      context.strokeStyle = '#17785a';
+      context.lineWidth = 3;
+      context.stroke();
+      context.fillStyle = '#17352a';
+      context.font = `700 ${compact ? 10 : 11}px Arial`;
+      context.textAlign = 'center';
+      context.fillText(this.getShortName(player), x, benchY + (compact ? 55 : 30));
+    });
+
     canvas.toBlob((png) => {
       if (!png) {
         this.showToast('Export photo impossible');
@@ -823,10 +868,10 @@ export class App {
       this.bulkText.set(text);
       this.bulkError.set('');
 
-      if (names.length !== 18) {
+      if (!names.length) {
         this.bulkNames.set([]);
         this.bulkLevels.set([]);
-        this.bulkError.set(`La liste doit contenir exactement 18 prénoms (actuellement ${names.length}).`);
+        this.bulkError.set('Aucun joueur valide detecte dans le fichier.');
         return;
       }
 
@@ -840,7 +885,7 @@ export class App {
       }
 
       this.bulkNames.set(names);
-      this.bulkLevels.set(Array(18).fill(5));
+      this.bulkLevels.set(Array(names.length).fill(5));
       this.bulkError.set('');
     } catch (error) {
       this.showToast(error instanceof Error ? error.message : 'Import impossible');
